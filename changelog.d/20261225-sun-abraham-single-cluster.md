@@ -25,6 +25,8 @@
   They now draw one band per run of consecutive intervals, and a vertical bar for
   a run of one row. This also leaves a gap at a reference period without an
   interval. `plot_sensitivity` draws that bar on matplotlib too.
+  `plot_dose_response` draws every interval of an isolated dose that has several;
+  it drew only the first, on both backends.
 - **`SunAbraham` bootstrap with `vcov_type="hc2"`, `"hc2_bm"` or `"classical"`**:
   a draw with fewer rows than unit and period effects failed and was dropped,
   although its estimates were identified. Draws are now fitted for their point

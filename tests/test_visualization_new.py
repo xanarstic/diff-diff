@@ -509,6 +509,31 @@ class TestPlotDoseResponse:
         ax = plot_dose_response(data=df, show=False)
         assert not self._mpl_marks_and_segments(ax)[0]
 
+    @pytest.mark.parametrize("backend", ["matplotlib", "plotly"])
+    def test_two_intervals_at_one_dose_are_two_bars(self, backend):
+        pytest.importorskip(backend)
+        from diff_diff import plot_dose_response
+
+        nan = np.nan
+        df = pd.DataFrame(
+            {
+                "dose": [1.0, 2.0, 2.0, 3.0],
+                "effect": [0.5, 1.0, 5.0, 2.0],
+                "conf_int_lower": [nan, 0.0, 4.0, nan],
+                "conf_int_upper": [nan, 2.0, 6.0, nan],
+            }
+        )
+        out = plot_dose_response(data=df, backend=backend, show=False)
+        if backend == "plotly":
+            (bars,) = [t for t in out.data if t.name == "CI" and t.mode == "lines"]
+            assert bars.x == (2.0, 2.0, None) * 2
+            assert bars.y == (0.0, 2.0, None, 4.0, 6.0, None)
+        else:
+            drawn = [
+                s.tolist() for c in out.collections for s in getattr(c, "get_segments", list)()
+            ]
+            assert drawn == [[[2.0, 0.0], [2.0, 2.0]], [[2.0, 4.0], [2.0, 6.0]]]
+
     def test_lone_finite_dose_is_marked_with_its_ci_plotly(self):
         pytest.importorskip("plotly")
         from diff_diff import plot_dose_response

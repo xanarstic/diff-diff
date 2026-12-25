@@ -103,8 +103,9 @@ def _add_plotly_intervals(
         band_x += at + at[::-1]
         band_y += hi + lo[::-1]
         if all(v == at[0] for v in at):
-            bar_x += [at[0], at[0], None]
-            bar_y += [min(lo), max(hi), None]
+            for ends in dict.fromkeys(zip(lo, hi)):  # a dose can carry several intervals
+                bar_x += [at[0], at[0], None]
+                bar_y += [*ends, None]
     shared = dict(name=name, legendgroup=group, hoverinfo="skip")
     if band_x:
         fig.add_trace(

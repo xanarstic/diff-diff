@@ -245,7 +245,7 @@ def plot_dose_response(
 
 
 def _single_dose_runs(dose_grid, finite):
-    """First row of each run of consecutive ``finite`` rows that sits at one dose.
+    """The rows of each run of consecutive ``finite`` rows that sits at one dose.
 
     A line or a band needs two finite rows at distinct doses; such a run - one
     row between non-finite ones, or several grid copies of one dose when cohort
@@ -257,7 +257,7 @@ def _single_dose_runs(dose_grid, finite):
     doses = list(dose_grid)
     out = np.zeros(len(finite), dtype=bool)
     for i, j in _finite_runs(finite):
-        out[i] = all(doses[k] == doses[i] for k in range(i, j + 1))
+        out[i : j + 1] = all(doses[k] == doses[i] for k in range(i, j + 1))
     return out
 
 

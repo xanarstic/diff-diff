@@ -3456,6 +3456,45 @@ def _rank_identified(data, references, covariate=False):
     return {e for _, e in cells} - lost | ({None} if post and not post & lost else set())
 
 
+@pytest.mark.parametrize("scale", [1.0, 1e-13])
+@pytest.mark.parametrize("vcov_type", ["classical", "hc2", "hc2_bm"])
+def test_dummy_regression_draws_do_not_depend_on_outcome_units(vcov_type, scale):
+    """Controls seen in two adjacent periods link periods 1 and 30 through 28 others.
+
+    Removing the fixed effects iteratively converges slowly here and can stop early for a
+    small outcome. By hand, the ATT of a draw is the mean change of the treated units less
+    the sum of the mean changes between adjacent periods.
+    """
+    rng = np.random.default_rng(0)
+    first = np.r_[np.repeat(np.arange(1, 30), 12), np.ones(20, dtype=int)]
+    treated = np.arange(len(first)) >= 29 * 12
+    start = rng.normal(size=len(first))
+    change = rng.normal(size=len(first)) + 5.0 * treated
+    unit = np.arange(len(first))
+    data = pd.DataFrame(
+        {
+            "unit": np.r_[unit, unit],
+            "t": np.r_[first, np.where(treated, 30, first + 1)],
+            "g": np.tile(np.where(treated, 30, 0), 2),
+            "y": np.r_[start, start + change] * scale,
+        }
+    )
+    n_draws, by_hand = 30, []
+    draws = np.random.default_rng(7)
+    for _ in range(n_draws):
+        k = draws.choice(len(unit), size=len(unit), replace=True)
+        steps = [change[k][~treated[k] & (first[k] == t)].mean() for t in range(1, 30)]
+        by_hand.append(change[k][treated[k]].mean() - sum(steps))
+    res, _ = _cluster_fit(data, vcov_type=vcov_type, n_bootstrap=n_draws, seed=7)
+    drawn = res.bootstrap_results.bootstrap_distribution / scale
+    np.testing.assert_allclose(drawn, by_hand, rtol=1e-8)
+    assert res.se / scale == pytest.approx(np.std(by_hand, ddof=1))
+    interval = np.percentile(by_hand, [2.5, 97.5])
+    np.testing.assert_allclose(np.array(res.conf_int) / scale, interval, rtol=1e-8)
+    below = np.mean(np.array(by_hand) <= 0)
+    assert res.p_value == pytest.approx(max(2 * min(below, 1 - below), 1 / (n_draws + 1)))
+
+
 class TestEstimatesOnOneCluster:
     """NaN inference where one side of an estimate rests on a single cluster."""
 

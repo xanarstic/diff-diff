@@ -2558,9 +2558,7 @@ class SunAbraham(BaseEstimator):
         # matches ``fixest::sunab(cluster=~unit)`` (which also uses
         # within-transform) at atol=1e-8 — fixest is the natural R parity
         # anchor for SA's HC1 default.
-        #
-        # A draw is read for its point estimates only, which are the same either way.
-        use_full_dummy = vcov_type in ("hc2", "hc2_bm", "classical") and not nan_if_confounded
+        use_full_dummy = vcov_type in ("hc2", "hc2_bm", "classical")
         # Nonzero only on the clustered-hc1 within-transform branch below.
         _cr1_k_adj_sa = 0
 
@@ -2720,8 +2718,8 @@ class SunAbraham(BaseEstimator):
         cohort_ses: Dict[Tuple[Any, int], float] = {}
         if nan_if_confounded:
             # Point estimates only: a variance can be undefined where they are not. The
-            # solver wants a row per column and leaves the redundant columns out; a row
-            # of zeros changes no estimate.
+            # solver refuses more columns than rows, which explicit dummies can have, but
+            # leaves redundant columns out; a row of zeros changes no estimate.
             short = max(X.shape[1] - len(X), 0)
             coefficients = solve_ols(
                 np.pad(X, ((0, short), (0, 0))),
@@ -3136,6 +3134,8 @@ class SunAbraham(BaseEstimator):
             survey_weights=weights,
             survey_weight_type=survey_weight_type,
             resolved_survey=None,  # the draw carries its own weights
+            # Conley needs coordinates and changes the variance only
+            vcov_type="hc1" if self.vcov_type == "conley" else self.vcov_type,
             nan_if_confounded=True,
             rel_col=rel_col,
         )

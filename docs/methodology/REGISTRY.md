@@ -2472,7 +2472,7 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
   1.60). A single comparison cluster observed in the reference period is another example. In the
   event-time case the overall ATT keeps its inference: it can be computed without that
   cluster (SE 0.41 against 0.45).
-  Each refit is for point estimates only and leaves redundant fixed effects out, so a panel
+  Each refit is for point estimates only and leaves redundant dummies out, so a panel
   that identifies the estimate without the cluster keeps its inference, also when it has
   fewer rows than unit and period effects (sparse panels with `"hc2_bm"`).
   A PSU that the design does not treat as sampled (a fully enumerated stratum, or a
