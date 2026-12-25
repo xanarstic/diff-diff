@@ -13,9 +13,7 @@
   data merely contained a column named `_lwdid_season`. Each working column now
   keeps its usual name unless the data already uses it, and then takes the name
   with `_` appended (repeated until the name is free). Results for data that
-  does not use these names are unchanged. Not yet fixed: `SunAbraham` still
-  overwrites a column named `_never_treated` or `_rel_time` (any role); that
-  collision is tracked in #1088. Fixes #1048.
+  does not use these names are unchanged. Fixes #1048.
   - Tables returned to users that add fixed column names to the user's own
     columns (`treatment_effects` of `ImputationDiD` / `TwoStageDiD`,
     `StackedDiD.stacked_data`, the dCDH TWFE weights table and
