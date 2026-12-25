@@ -285,7 +285,10 @@ jobs:
         #    loudly here and revisit the shim instead.
         run: |
           test -d docs/_build/html/tutorials
-          ! grep -rE 'id="[0-9]' docs/_build/html/tutorials/
+          if grep -rE 'id="[0-9]' docs/_build/html/tutorials/; then
+            echo "Error: found digit-leading section id in docs/_build/html/tutorials/"
+            exit 1
+          fi
           grep -q 'searchtools-css-escape.js' docs/_build/html/search.html
           grep -q 'htmlToText' docs/_build/html/_static/searchtools.js
 
