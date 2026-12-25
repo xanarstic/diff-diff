@@ -44,7 +44,7 @@ from diff_diff.bootstrap_utils import compute_effect_bootstrap_stats
 
 if TYPE_CHECKING:
     from diff_diff.survey import ResolvedSurveyDesign, SurveyDesign
-from diff_diff.linalg import LinearRegression
+from diff_diff.linalg import LinearRegression, solve_ols
 from diff_diff.results import _format_survey_block, _get_significance_stars
 from diff_diff.results_base import (
     BaseResults,
@@ -802,6 +802,10 @@ class SABootstrapResults:
     bootstrap_distribution: Optional[np.ndarray] = field(default=None, repr=False)
 
 
+class _NothingToEstimate(ValueError):
+    """The rows identify no cohort-by-event-time effect."""
+
+
 def _require_both_arms(
     frame: pd.DataFrame, first_treat: str, weights: Optional[np.ndarray]
 ) -> None:
@@ -814,7 +818,7 @@ def _require_both_arms(
     if weights is not None:
         treated, never = treated & (weights > 0), never & (weights > 0)
     if not treated.any() or not never.any():
-        raise ValueError("the draw has no treated or no never-treated observation")
+        raise _NothingToEstimate("the draw has no treated or no never-treated observation")
 
 
 def _warn_failed_draw(b: int, exc: Exception) -> None:
@@ -2169,7 +2173,6 @@ class SunAbraham(BaseEstimator):
                 treatment_groups=treatment_groups,
                 rel_periods_to_estimate=rel_periods_to_estimate,
                 covariates=list(_sa_fit_stats.covariates),
-                cluster_var=cluster_var,
                 rel_col=rel_col,
             )
         if _withheld:
@@ -2535,8 +2538,8 @@ class SunAbraham(BaseEstimator):
                     _SaturatedFitStats(df_residual=None, n_clusters=None),
                     unidentified,
                 )
-            raise ValueError(
-                "No valid cohort × relative-time interactions found. " "Check your data structure."
+            raise _NothingToEstimate(
+                "No valid cohort × relative-time interactions found. Check your data structure."
             )
 
         n_interactions = len(interaction_cols)
@@ -2555,7 +2558,9 @@ class SunAbraham(BaseEstimator):
         # matches ``fixest::sunab(cluster=~unit)`` (which also uses
         # within-transform) at atol=1e-8 — fixest is the natural R parity
         # anchor for SA's HC1 default.
-        use_full_dummy = vcov_type in ("hc2", "hc2_bm", "classical")
+        #
+        # A draw is read for its point estimates only, which are the same either way.
+        use_full_dummy = vcov_type in ("hc2", "hc2_bm", "classical") and not nan_if_confounded
         # Nonzero only on the clustered-hc1 within-transform branch below.
         _cr1_k_adj_sa = 0
 
@@ -2712,47 +2717,63 @@ class SunAbraham(BaseEstimator):
         else:
             _cl_coords = _cl_time = _cl_unit = None
 
-        reg = LinearRegression(
-            include_intercept=False,  # Full design already built (with or without intercept)
-            cluster_ids=cluster_ids,
-            rank_deficient_action=rank_action,
-            weights=survey_weights,
-            weight_type=survey_weight_type,
-            survey_design=resolved_survey,
-            vcov_type=vcov_type,
-            conley_coords=_cl_coords,
-            conley_cutoff_km=self.conley_cutoff_km,
-            conley_metric=self.conley_metric,
-            conley_kernel=self.conley_kernel,
-            conley_time=_cl_time,
-            conley_unit=_cl_unit,
-            conley_lag_cutoff=self.conley_lag_cutoff,
-            # Cells follow the knob: per-cohort-cell t/p/CI resolve through
-            # get_inference's ladder under the SAME convention the aggregate
-            # layer uses (the D4 fix — one df source per fit).
-            df_convention=self.df_convention,
-        ).fit(X, y, df_adjustment=df_adj, cluster_k_adjustment=_cr1_k_adj_sa)
-
-        vcov = reg.vcov_
-        coefficients = reg.coefficients_
-        assert coefficients is not None
-
-        # Extract cohort effects and standard errors using get_inference.
-        # coef_index_map is 0-based within the interactions block; under
-        # full-dummy we shift by +1 to skip the intercept.
-        cohort_effects: Dict[Tuple[Any, int], float] = {}
         cohort_ses: Dict[Tuple[Any, int], float] = {}
+        if nan_if_confounded:
+            # Point estimates only: a variance can be undefined where they are not. The
+            # solver wants a row per column and leaves the redundant columns out; a row
+            # of zeros changes no estimate.
+            short = max(X.shape[1] - len(X), 0)
+            coefficients = solve_ols(
+                np.pad(X, ((0, short), (0, 0))),
+                np.pad(y, (0, short)),
+                return_vcov=False,
+                rank_deficient_action=rank_action,
+                weights=(
+                    None
+                    if survey_weights is None
+                    else np.pad(survey_weights, (0, short), constant_values=1.0)
+                ),
+                weight_type=survey_weight_type,
+            )[0]
+            vcov = np.full((X.shape[1], X.shape[1]), np.nan)
+            df_residual = n_clusters = None
+        else:
+            reg = LinearRegression(
+                include_intercept=False,  # Full design already built (with or without intercept)
+                cluster_ids=cluster_ids,
+                rank_deficient_action=rank_action,
+                weights=survey_weights,
+                weight_type=survey_weight_type,
+                survey_design=resolved_survey,
+                vcov_type=vcov_type,
+                conley_coords=_cl_coords,
+                conley_cutoff_km=self.conley_cutoff_km,
+                conley_metric=self.conley_metric,
+                conley_kernel=self.conley_kernel,
+                conley_time=_cl_time,
+                conley_unit=_cl_unit,
+                conley_lag_cutoff=self.conley_lag_cutoff,
+                # Cells follow the knob: per-cohort-cell t/p/CI resolve through
+                # get_inference's ladder under the SAME convention the aggregate
+                # layer uses (the D4 fix — one df source per fit).
+                df_convention=self.df_convention,
+            ).fit(X, y, df_adjustment=df_adj, cluster_k_adjustment=_cr1_k_adj_sa)
+            vcov = reg.vcov_
+            coefficients = reg.coefficients_
+            assert vcov is not None and coefficients is not None
+            df_residual, n_clusters = reg.df_, reg.n_clusters_
+            # coef_index_map is 0-based within the interactions block; under
+            # full-dummy we shift by +1 to skip the intercept.
+            for key, idx in coef_index_map.items():
+                cohort_ses[key] = reg.get_inference(idx + coef_offset).se
 
-        for (g, e), coef_idx in coef_index_map.items():
-            full_idx = coef_idx + coef_offset
-            inference = reg.get_inference(full_idx)
-            cohort_effects[(g, e)] = inference.coefficient
-            cohort_ses[(g, e)] = inference.se
+        cohort_effects: Dict[Tuple[Any, int], float] = {
+            key: float(coefficients[idx + coef_offset]) for key, idx in coef_index_map.items()
+        }
 
         # Extract the vcov sub-block for cohort effects only (covariates
         # and FE dummies excluded). Under full-dummy the interactions
         # start at column 1; under within-transform they start at 0.
-        assert vcov is not None
         vcov_cohort = vcov[
             coef_offset : coef_offset + n_interactions,
             coef_offset : coef_offset + n_interactions,
@@ -2789,7 +2810,7 @@ class SunAbraham(BaseEstimator):
         # other vcov_type values aggregated inference falls back to the
         # knob-resolved analytical df (G−1 under the default "cluster";
         # residual t under "residual"; z under "normal").
-        if vcov_type == "hc2_bm":
+        if vcov_type == "hc2_bm" and not nan_if_confounded:
             bread_matrix = X.T @ X
             bm_artifacts: Optional[Tuple[np.ndarray, Optional[np.ndarray], np.ndarray]] = (
                 X,
@@ -2800,8 +2821,8 @@ class SunAbraham(BaseEstimator):
             bm_artifacts = None
 
         fit_stats = _SaturatedFitStats(
-            df_residual=reg.df_,
-            n_clusters=reg.n_clusters_,
+            df_residual=df_residual,
+            n_clusters=n_clusters,
             covariates=tuple(
                 cov
                 for j, cov in enumerate(covariates or [])
@@ -3091,7 +3112,6 @@ class SunAbraham(BaseEstimator):
         treatment_groups: List[Any],
         rel_periods_to_estimate: List[int],
         covariates: Optional[List[str]],
-        cluster_var: Optional[str],
         survey_weight_type: str,
         rel_col: str = "_rel_time",
     ) -> _Draw:
@@ -3111,14 +3131,11 @@ class SunAbraham(BaseEstimator):
             treatment_groups,
             rel_periods_to_estimate,
             covariates,
-            # Only the point estimates are used, so the refit clusters on the
-            # units: the named cluster may also be the cohort or the weights.
-            None if cluster_var is None else unit,
+            # Only the point estimates are used: no clusters and no variance.
+            None,
             survey_weights=weights,
             survey_weight_type=survey_weight_type,
             resolved_survey=None,  # the draw carries its own weights
-            # Conley needs coordinates and changes the variance only
-            vcov_type="hc1" if self.vcov_type == "conley" else self.vcov_type,
             nan_if_confounded=True,
             rel_col=rel_col,
         )
@@ -3207,7 +3224,7 @@ class SunAbraham(BaseEstimator):
                     rel_col=rel_col,
                     **refit,
                 )
-            except (ValueError, np.linalg.LinAlgError):
+            except _NothingToEstimate:
                 without = _Draw()
             lost |= {
                 e
@@ -3337,7 +3354,6 @@ class SunAbraham(BaseEstimator):
                 treatment_groups=treatment_groups,
                 rel_periods_to_estimate=rel_periods_to_estimate,
                 covariates=covariates,
-                cluster_var=cluster_var,
                 original_event_study=original_event_study,
                 original_overall_att=original_overall_att,
                 resolved_survey=resolved_survey,
@@ -3379,7 +3395,6 @@ class SunAbraham(BaseEstimator):
                 treatment_groups=treatment_groups,
                 rel_periods_to_estimate=rel_periods_to_estimate,
                 covariates=covariates,
-                cluster_var=cluster_var,
                 survey_weight_type=survey_weight_type,
                 rel_col=rel_col,
             )
@@ -3412,7 +3427,6 @@ class SunAbraham(BaseEstimator):
         treatment_groups: List[Any],
         rel_periods_to_estimate: List[int],
         covariates: Optional[List[str]],
-        cluster_var: Optional[str],
         original_event_study: Dict[int, Dict[str, Any]],
         original_overall_att: float,
         resolved_survey: "ResolvedSurveyDesign",
@@ -3522,7 +3536,6 @@ class SunAbraham(BaseEstimator):
                 treatment_groups=treatment_groups,
                 rel_periods_to_estimate=rel_periods_to_estimate,
                 covariates=covariates,
-                cluster_var=cluster_var,
                 # Rescaled frequency weights are not counts, which "fweight" requires.
                 # The refit is read for its coefficients, and those are the same.
                 survey_weight_type=(

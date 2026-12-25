@@ -473,8 +473,9 @@ sa.fit(
 An event time or overall ATT that cannot be computed without one of the clusters (the units by default,
 or the survey PSUs) keeps its estimate and gets NaN SE, t, p-value and CI, with a UserWarning that names
 it, with or without a bootstrap: for example an event time that a single unit reaches, or a single treated
-cluster. Fits without clusters and replicate weights are not checked, and the SEs in `cohort_effects` are
-not withheld.
+cluster. Not checked: replicate weights, and analytical fits without clusters (`cluster=False`, `"hc2"`,
+`"classical"`, Conley without `cluster=`); with `n_bootstrap > 0` those fits resample units and are checked
+over them. The SEs in `cohort_effects` are not withheld.
 
 **Usage:**
 

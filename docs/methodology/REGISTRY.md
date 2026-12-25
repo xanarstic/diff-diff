@@ -2472,6 +2472,9 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
   1.60). A single comparison cluster observed in the reference period is another example. In the
   event-time case the overall ATT keeps its inference: it can be computed without that
   cluster (SE 0.41 against 0.45).
+  Each refit is for point estimates only and leaves redundant fixed effects out, so a panel
+  that identifies the estimate without the cluster keeps its inference, also when it has
+  fewer rows than unit and period effects (sparse panels with `"hc2_bm"`).
   A PSU that the design does not treat as sampled (a fully enumerated stratum, or a
   single-PSU stratum under `lonely_psu="remove"` or `"certainty"`) withholds nothing.
   Under `"adjust"` a single PSU varies whatever its FPC, except in a bootstrap with only one
@@ -8062,10 +8065,7 @@ should be a deliberate user choice.
   zero-df `StackedDiDResults` plotted directly showed 95% normal-theory intervals for
   estimates whose inference was undefined. The auto-inferred reference row keeps its
   zero-width constraint bar. On the matplotlib backend such a row is a point with no
-  error bar. The plotly backend follows its existing NaN-interval convention (zero-SE
-  Note below): the row is filtered out of the band polygon, so when it sits between rows
-  that do have intervals the fill still passes over its position. Breaking the band
-  there is tracked in `TODO.md`.
+  error bar. On the plotly backend the band stops at such a row (Note on gaps below).
 - **Note (WooldridgeDiD route):** a `WooldridgeDiDResults` passed to `plot_event_study` is
   converted to the unified `EventStudyResults` container at entry
   (`build_event_study_surface`) and takes the container route end to end: its stored
@@ -8096,9 +8096,11 @@ should be a deliberate user choice.
   estimated row with effect exactly 0 and se 0 at the fallback position retains today's
   bar - today's behavior preserved, not a new defect). The dCDH route's synthesized
   reference carries `se = NaN` and keeps its hollow-marker-no-bar rendering, unchanged.
-  Plotly caveat: the plotly renderer filters NaN-CI rows out of the CI band and
-  interpolates the polygon across the gap (pre-existing NaN-SE convention); the matplotlib
-  backend is where the gated interval visibly disappears.
+- **Note (gaps in plotly bands):** the plotly renderers of `plot_event_study`,
+  `plot_honest_event_study`, `plot_sensitivity` and `plot_dose_response` draw one closed
+  band per run of consecutive finite intervals, so a row without an interval is never
+  shaded over. That includes a reference row without one, such as after an explicit
+  `reference_period=`. A run of one row is drawn as a vertical bar.
 - **Note (`plot_dose_response` zero-SE gate and band labeling):** the raw-DataFrame `se` branch adopts the same gate: rows with non-positive or non-finite `se` have their reconstructed band masked to NaN with a `UserWarning` (previously a zero-SE row drew a finite zero-width band); a numeric dose grid is drawn in dose order (stable; a non-numeric axis keeps its order), and the plotly renderer draws one `toself` polygon per run of consecutive finite-CI rows, so a masked row is never shaded over (CI values only - the dose axis may be non-numeric); a finite interval the band cannot draw (a run at a single dose) is drawn as a vertical bar from its stored endpoints and a finite effect the line cannot draw as a marker, on both renderers, in the legend groups of the band and the line; and both renderers suppress an all-masked band entirely (no stray legend entry). Band LABELING states the confidence level only where it is knowable: the requested `alpha` on the DataFrame-`se` branch (validated strictly inside (0, 1)), `results.alpha` on `results=` input, and the level-free "CI" for bare-curve and explicit-CI input. Alpha semantics deliberately DIVERGE from `plot_group_effects`: that surface recomputes `effect +/- z*SE` at a requested alpha, while `plot_dose_response` warns-and-ignores an explicit `alpha` on non-`se` input, because stored/explicit-CI dose-response inputs cannot be recomputed. `plot_honest_event_study`'s raw
   (non-container) routes mirror the container's retained-row semantics: zero/non-finite-SE
   rows are excluded up front (explicitly requesting one raises), the reference row - now

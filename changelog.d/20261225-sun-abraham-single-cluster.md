@@ -12,11 +12,23 @@
   affected at that event time only: on the Castle Doctrine data 2 of 14 event
   times (-9 and 5), while the overall ATT is unchanged. `DiagnosticReport` and
   `BusinessReport` call the joint pre-trends check of such a fit inconclusive
-  when a pre-period is affected. Fits without clusters (`cluster=False`,
-  `"hc2"`, `"classical"`, Conley without `cluster=`), replicate weights and the
-  standard errors in `cohort_effects` are unchanged.
+  when a pre-period is affected. Analytical fits without clusters
+  (`cluster=False`, `"hc2"`, `"classical"`, Conley without `cluster=`) are
+  unchanged; with `n_bootstrap > 0` they resample units, and the rule applies to
+  the units. Replicate weights and the standard errors in `cohort_effects` are
+  unchanged.
 
 ### Fixed
+- **Plotly confidence bands stop where an interval is missing**:
+  `plot_event_study`, `plot_honest_event_study` and `plot_sensitivity` with
+  `backend="plotly"` shaded across a row without an interval, as if it had one.
+  They now draw one band per run of consecutive intervals, and a vertical bar for
+  a run of one row. This also leaves a gap at a reference period without an
+  interval. `plot_sensitivity` draws that bar on matplotlib too.
+- **`SunAbraham` bootstrap with `vcov_type="hc2"`, `"hc2_bm"` or `"classical"`**:
+  a draw with fewer rows than unit and period effects failed and was dropped,
+  although its estimates were identified. Draws are now fitted for their point
+  estimates only and are kept.
 - **`SunAbraham` survey bootstrap with frequency weights**: with
   `SurveyDesign(weight_type="fweight")` and strata or a PSU (no `fpc`), every
   draw was refused because its rescaled weights are not integers, and all

@@ -3413,6 +3413,49 @@ def _lost_without_each_psu(data):
     return {k: full - estimates(data[data["cluster"] != k]) for k in data["cluster"].unique()}
 
 
+def _sparse_panel(rng, covariate=False):
+    """A small panel in which many units miss many periods."""
+    g = np.array([0, 0, *rng.choice([0, 3, 4], size=rng.integers(3, 7), p=[0.4, 0.4, 0.2])])
+    n_times = int(rng.integers(4, 8))
+    seen = rng.random((len(g), n_times)) < rng.uniform(0.35, 0.95)
+    if rng.random() < 0.5:  # one unit connects periods that single rows hold
+        g = np.append(g, np.zeros(5, dtype=int))
+        seen = np.hstack([seen, np.zeros((len(seen), 4), dtype=bool)])
+        seen = np.vstack([seen, np.eye(5, n_times + 4, k=n_times - 1, dtype=bool)])
+        seen[-5, n_times:] = seen[-5, 0] = True
+    unit, t = np.nonzero(seen)
+    data = pd.DataFrame({"unit": unit, "t": t + 1, "g": g[unit]})
+    data["x"] = rng.integers(0, 2, len(data)).astype(float) if covariate else 0.0
+    return data.assign(y=rng.normal(size=len(data)))
+
+
+def _every_dummy(data, references, covariate):
+    """The cells in the data, and the design with a dummy per cell, unit and period."""
+    e = data["t"] - data["g"]
+    cells = sorted({(g, k) for g, k in zip(data["g"], e) if g and k != references[g]})
+    columns = [(data["g"] == g) & (e == k) for g, k in cells]
+    columns += [data["x"]] if covariate else []
+    dummies = [pd.get_dummies(data[c]).to_numpy() for c in ("unit", "t")]
+    return cells, np.column_stack([*columns, *dummies]).astype(float)
+
+
+def _rank_identified(data, references, covariate=False):
+    """Estimates the rows determine, from ranks of the regression with every dummy.
+
+    A cell is determined if its unit vector is in the row space, an event time if all
+    its cells in the data are, and the overall ATT (None) if all event times >= 0 are.
+    """
+    cells, X = _every_dummy(data, references, covariate)
+    rank = np.linalg.matrix_rank(X)
+    fixed = [
+        np.linalg.matrix_rank(np.vstack([X, np.eye(X.shape[1])[j]])) == rank
+        for j in range(len(cells))
+    ]
+    lost = {e for (_, e), ok in zip(cells, fixed) if not ok}
+    post = {e for _, e in cells if e >= 0}
+    return {e for _, e in cells} - lost | ({None} if post and not post & lost else set())
+
+
 class TestEstimatesOnOneCluster:
     """NaN inference where one side of an estimate rests on a single cluster."""
 
@@ -3562,6 +3605,63 @@ class TestEstimatesOnOneCluster:
                 row = list(res.event_study_vcov_index).index(4)
                 kept = np.isfinite(res.event_study_vcov[row])
                 assert kept.all() if not expected else not kept.any()
+
+    @pytest.mark.parametrize(
+        "vcov_type, n_bootstrap",
+        [("hc1", 0), ("hc2_bm", 0), ("hc1", 60), ("hc2_bm", 60), ("hc2", 60), ("classical", 60)],
+    )
+    def test_redundant_dummies_withhold_nothing(self, vcov_type, n_bootstrap):
+        """Without unit 4 there are 12 rows for 14 dummy columns, and still an ATT of 2."""
+        rows = [(0, 2, 1, 0), (0, 2, 2, 2), (1, 2, 1, 1), (1, 2, 2, 5)]
+        rows += [(2, 0, 1, 0), (2, 0, 2, 0), (3, 0, 1, 1), (3, 0, 2, 3)]
+        rows += [(4, 0, t, t / 2) for t in (1, 3, 4, 5, 6)]
+        rows += [(2 + t, 0, t, 1 - t / 3) for t in (3, 4, 5, 6)]
+        data = pd.DataFrame(rows, columns=["unit", "g", "t", "y"])
+        res, texts = _cluster_fit(data, vcov_type=vcov_type, n_bootstrap=n_bootstrap, seed=1)
+        assert res.att == pytest.approx(2.0)
+        assert res.se > 0 and res.event_study_effects[0]["se"] > 0
+        assert not any("Without one of the" in t for t in texts)
+        # A draw is missing only if it has no treated or no never-treated unit
+        failed = [t for t in texts if "Bootstrap iteration" in t]
+        assert all("no treated or no never-treated" in t for t in failed)
+        assert bool(failed) == bool(n_bootstrap)
+
+    @pytest.mark.parametrize("covariates", [None, ["x"]])
+    @pytest.mark.parametrize("vcov_type, n_bootstrap", [("hc2_bm", 0), ("hc2", 2), ("hc1", 0)])
+    def test_random_sparse_panels_against_ranks(self, vcov_type, n_bootstrap, covariates):
+        """Withheld: what the rows determine with every unit, but not without some unit."""
+        outcomes = []
+        for seed in [*range(40), 94]:  # 94 has fewer rows than dummies without one unit
+            data = _sparse_panel(np.random.default_rng(seed), covariate=bool(covariates))
+            est = SunAbraham(vcov_type=vcov_type, n_bootstrap=n_bootstrap, seed=1)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                try:
+                    res = est.fit(data, **_CL_KW, covariates=covariates)
+                except ValueError:  # the panel itself cannot be fitted
+                    continue
+            references = est._cohort_references
+            data = data[data["g"].isin([0, *references])]  # the others are excluded
+            before = data.loc[data["t"] == data["g"] - 1, "g"]
+            if any(references[g] != -1 for g in before):
+                continue  # rows at -1 have no cell of their own in the fit
+            # A covariate that the other regressors determine can stand in for a cell
+            ranks = [
+                np.linalg.matrix_rank(_every_dummy(data, references, x)[1]) for x in (False, True)
+            ]
+            if covariates and ranks[1] == ranks[0]:
+                continue
+            full = _rank_identified(data, references, bool(covariates))
+            estimated = {e for e, r in res.event_study_effects.items() if np.isfinite(r["effect"])}
+            assert estimated == full - {None}
+            expected = set()
+            for unit in data["unit"].unique():
+                rest = data[data["unit"] != unit]
+                expected |= full - _rank_identified(rest, references, bool(covariates))
+            told = " ".join(str(w.message) for w in caught if "Without one" in str(w.message))
+            assert _named(told) == expected, seed
+            outcomes.append(bool(expected))
+        assert len(outcomes) >= 15 and any(outcomes)
 
     def test_random_designs_against_the_stated_rule(self):
         """Census, sampled and single-PSU strata under every ``lonely_psu`` setting.
